@@ -220,7 +220,7 @@ export function Orders() {
                         {t.kind === 'PDV' && t.operator && t.operator !== t.who && (
                           <p className="orders__meta">Operador: {t.operator}</p>
                         )}
-                        {t.kind === 'PDV' && t.phone && (
+                        {t.phone && (
                           <p className="orders__meta">Telefone: {t.phone}</p>
                         )}
                         <p className="orders__meta">Pagamento: {PAYMENT_LABEL[t.payment] ?? t.payment}</p>

@@ -35,6 +35,7 @@ export interface OrderRecord {
   items: TxItem[]
   customerName?: string
   customerEmail?: string
+  customerPhone?: string
   status?: string
   paymentStatus?: string
   mpPreferenceId?: string
