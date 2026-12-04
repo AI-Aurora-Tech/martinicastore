@@ -48,3 +48,46 @@ export async function notifyOrder(orderId: string | null): Promise<NotifyResult>
     return { sent: false, error: message }
   }
 }
+
+/**
+ * Avisa o cliente por WhatsApp sobre a mudança de status do pedido (Edge
+ * Function `notify-status`). "Best-effort": nunca trava a atualização do
+ * status. No modo demo (sem Supabase) não há backend — retorna sent:false.
+ */
+export async function notifyOrderStatus(
+  orderId: string | null,
+  status: string,
+): Promise<NotifyResult> {
+  if (!isSupabaseConfigured || !supabase || !orderId) {
+    return { sent: false, error: null }
+  }
+  try {
+    const { data, error } = await supabase.functions.invoke('notify-status', {
+      body: { orderId, status },
+    })
+    if (error) {
+      let detail = error.message
+      const ctx = (error as { context?: unknown }).context
+      if (ctx && typeof (ctx as Response).json === 'function') {
+        try {
+          const body = await (ctx as Response).json()
+          if (body?.error) detail = body.error
+        } catch {
+          /* corpo não-JSON */
+        }
+      }
+      if (/failed to send a request|fetch/i.test(detail)) {
+        detail =
+          "Não foi possível alcançar a função 'notify-status'. Ela provavelmente ainda não foi publicada (faça o deploy)."
+      }
+      console.warn('[notify] status: função retornou erro:', detail)
+      return { sent: false, error: detail }
+    }
+    const d = data as { whatsappSent?: boolean } | null
+    return { sent: d ? Boolean(d.whatsappSent) : false, error: null }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Falha ao notificar o status.'
+    console.warn('[notify] status: não foi possível enviar a notificação:', err)
+    return { sent: false, error: message }
+  }
+}

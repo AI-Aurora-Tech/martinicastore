@@ -6,19 +6,28 @@ import {
   type OrderStatus,
   type Transaction,
 } from '../services/management'
+import { notifyOrderStatus } from '../services/notify'
 import { pdfKpis, pdfSection, pdfTable, printReport } from '../services/exportPdf'
 import { useCatalog } from '../context/CatalogContext'
 
 const STATUS_LABEL: Record<string, string> = {
   pending: 'Pendente',
   paid: 'Pago',
+  ready_pickup: 'Pronto para retirada',
   shipped: 'Enviado',
   delivered: 'Entregue',
   canceled: 'Cancelado',
   concluida: 'Concluída',
 }
 
-const STATUS_FLOW: OrderStatus[] = ['pending', 'paid', 'shipped', 'delivered', 'canceled']
+// Lista usada no filtro (todos os status possíveis).
+const STATUS_FLOW: OrderStatus[] = ['pending', 'paid', 'ready_pickup', 'shipped', 'delivered', 'canceled']
+// Fluxo por forma de entrega: retirada na loja usa "Pronto para retirada";
+// envio pelos Correios usa "Enviado".
+const DELIVERY_FLOW: OrderStatus[] = ['pending', 'paid', 'shipped', 'delivered', 'canceled']
+const PICKUP_FLOW: OrderStatus[] = ['pending', 'paid', 'ready_pickup', 'delivered', 'canceled']
+const isPickup = (t: Transaction) => t.shippingService === 'RETIRADA'
+const flowFor = (t: Transaction): OrderStatus[] => (isPickup(t) ? PICKUP_FLOW : DELIVERY_FLOW)
 
 const PAYMENT_LABEL: Record<string, string> = {
   dinheiro: 'Dinheiro', cartao: 'Cartão', credito: 'Crédito', debito: 'Débito',
@@ -39,6 +48,7 @@ export function Orders() {
   const [status, setStatus] = useState<'todos' | OrderStatus>('todos')
   const [nameQuery, setNameQuery] = useState('')
   const [open, setOpen] = useState<string | null>(null)
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
 
   function load() {
     setLoading(true)
@@ -106,6 +116,7 @@ export function Orders() {
   }
 
   async function changeStatus(tx: Transaction, next: OrderStatus) {
+    const prevStatus = tx.status
     const wasCanceled = tx.status === 'canceled'
     setTxs((prev) => prev.map((t) => (t.id === tx.id ? { ...t, status: next } : t)))
     const { error: err } = await updateOrderStatus(tx, next)
@@ -123,6 +134,14 @@ export function Orders() {
           .map((i) => ({ id: i.productId as string, quantity: i.quantity, size: i.size ?? undefined })),
       )
     }
+    // Avisa o cliente por WhatsApp sobre a mudança de status (pedido da loja
+    // com telefone). Best-effort: não trava nem desfaz a atualização.
+    if (tx.kind === 'Loja' && tx.phone && next !== prevStatus) {
+      notifyOrderStatus(tx.id, next).then(({ sent, error: nErr }) => {
+        if (sent) setStatusMsg(`📲 Cliente avisado no WhatsApp: "${STATUS_LABEL[next] ?? next}".`)
+        else if (nErr) setStatusMsg(`Status atualizado, mas o aviso por WhatsApp não foi enviado: ${nErr}`)
+      })
+    }
   }
 
   if (loading) return <div className="reports__loading">Carregando pedidos…</div>
@@ -136,6 +155,11 @@ export function Orders() {
 
   return (
     <div className="orders">
+      {statusMsg && (
+        <div className="admin__banner" role="status">
+          {statusMsg} <button onClick={() => setStatusMsg(null)} aria-label="Fechar">✕</button>
+        </div>
+      )}
       <section className="admin__stats">
         <div className="admin__stat"><strong>{stats.total}</strong><span>transações</span></div>
         <div className="admin__stat admin__stat--warn"><strong>{stats.pendentes}</strong><span>pedidos pendentes</span></div>
@@ -258,21 +282,28 @@ export function Orders() {
                         {t.kind === 'Loja' && (
                           <>
                             <p className="orders__meta">
-                              Entrega: {t.shippingService ?? '—'}
-                              {t.shippingDays ? ` · até ${t.shippingDays} dias úteis` : ''}
+                              Entrega: {isPickup(t) ? 'Retirada na loja' : (t.shippingService ?? '—')}
+                              {!isPickup(t) && t.shippingDays ? ` · até ${t.shippingDays} dias úteis` : ''}
                             </p>
-                            <p className="orders__meta">📍 {t.address ?? 'Endereço não informado'}</p>
+                            <p className="orders__meta">
+                              📍 {isPickup(t) ? 'Retirada na loja' : (t.address ?? 'Endereço não informado')}
+                            </p>
                             <label className="orders__statuschg">
                               <span>Status do pedido</span>
                               <select
-                                value={STATUS_FLOW.includes(t.status as OrderStatus) ? t.status : 'pending'}
+                                value={flowFor(t).includes(t.status as OrderStatus) ? t.status : 'pending'}
                                 onChange={(e) => changeStatus(t, e.target.value as OrderStatus)}
                               >
-                                {STATUS_FLOW.map((s) => (
+                                {flowFor(t).map((s) => (
                                   <option key={s} value={s}>{STATUS_LABEL[s]}</option>
                                 ))}
                               </select>
                             </label>
+                            {t.phone && (
+                              <p className="orders__meta orders__meta--hint">
+                                📲 A cada mudança de status, o cliente é avisado no WhatsApp.
+                              </p>
+                            )}
                           </>
                         )}
                       </div>

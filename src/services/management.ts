@@ -1,7 +1,7 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { readOrders, readSales, updateOrderStatusLocal, updateSaleStatusLocal } from './localStore'
 
-export type OrderStatus = 'pending' | 'paid' | 'shipped' | 'delivered' | 'canceled'
+export type OrderStatus = 'pending' | 'paid' | 'shipped' | 'delivered' | 'canceled' | 'ready_pickup'
 
 export interface TxLine {
   productId?: string
