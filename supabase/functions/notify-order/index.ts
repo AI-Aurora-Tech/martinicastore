@@ -21,6 +21,18 @@ const BRL = (n: number) =>
 
 const onlyDigits = (s: string) => (s || '').replace(/\D/g, '')
 
+/** Normaliza o telefone para o WhatsApp: garante o DDI 55 em números BR
+ * (DDD + número, 10 ou 11 dígitos). Mantém JIDs e números já internacionais. */
+function waNumber(phone: string): string {
+  const raw = (phone || '').trim()
+  if (/@(g\.us|s\.whatsapp\.net)$/i.test(raw)) return raw
+  const d = onlyDigits(raw)
+  if (!d) return ''
+  if (raw.startsWith('+')) return d
+  if (d.length === 10 || d.length === 11) return `55${d}`
+  return d
+}
+
 function orderAddress(o: Record<string, unknown>): string {
   return [
     o.ship_street, o.ship_number, o.ship_complement, o.ship_neighborhood,
@@ -32,7 +44,7 @@ async function sendWhatsApp(phone: string, message: string) {
   const base = (Deno.env.get('EVOLUTION_API_URL') || '').replace(/\/+$/, '')
   const apikey = Deno.env.get('EVOLUTION_API_KEY')
   const instance = Deno.env.get('EVOLUTION_INSTANCE')
-  const to = onlyDigits(phone)
+  const to = waNumber(phone)
   if (!base || !apikey || !instance || !to) throw new Error('evolution-not-configured')
   const res = await fetch(`${base}/message/sendText/${instance}`, {
     method: 'POST',
