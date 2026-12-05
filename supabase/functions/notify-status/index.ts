@@ -1,10 +1,10 @@
 // Supabase Edge Function: notify-status
-// Avisa o CLIENTE por WHATSAPP (Z-API) quando o status do pedido muda.
+// Avisa o CLIENTE por WHATSAPP (Evolution API) quando o status do pedido muda.
 // Lê o pedido no banco com a service role — o painel só informa orderId + status.
 //
 // Deploy:  supabase functions deploy notify-status
 // Segredos (Dashboard → Edge Functions → Secrets, ou `supabase secrets set`):
-//   ZAPI_INSTANCE_ID, ZAPI_INSTANCE_TOKEN, ZAPI_CLIENT_TOKEN
+//   EVOLUTION_API_URL, EVOLUTION_API_KEY, EVOLUTION_INSTANCE
 // (SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY já existem no ambiente da função.)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
@@ -23,18 +23,17 @@ const onlyDigits = (s: string) => (s || '').replace(/\D/g, '')
 const isPickup = (o: Record<string, unknown>) => String(o.shipping_service ?? '') === 'RETIRADA'
 
 async function sendWhatsApp(phone: string, message: string) {
-  const inst = Deno.env.get('ZAPI_INSTANCE_ID')
-  const token = Deno.env.get('ZAPI_INSTANCE_TOKEN')
-  const clientToken = Deno.env.get('ZAPI_CLIENT_TOKEN')
+  const base = (Deno.env.get('EVOLUTION_API_URL') || '').replace(/\/+$/, '')
+  const apikey = Deno.env.get('EVOLUTION_API_KEY')
+  const instance = Deno.env.get('EVOLUTION_INSTANCE')
   const to = onlyDigits(phone)
-  if (!inst || !token || !to) throw new Error('zapi-not-configured')
-  const url = `https://api.z-api.io/instances/${inst}/token/${token}/send-text`
-  const res = await fetch(url, {
+  if (!base || !apikey || !instance || !to) throw new Error('evolution-not-configured')
+  const res = await fetch(`${base}/message/sendText/${instance}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(clientToken ? { 'Client-Token': clientToken } : {}) },
-    body: JSON.stringify({ phone: to, message }),
+    headers: { 'Content-Type': 'application/json', apikey },
+    body: JSON.stringify({ number: to, text: message }),
   })
-  if (!res.ok) throw new Error(`Z-API ${res.status}: ${await res.text()}`)
+  if (!res.ok) throw new Error(`Evolution ${res.status}: ${await res.text()}`)
 }
 
 /** Mensagem para o cliente conforme o novo status do pedido. */
@@ -96,7 +95,7 @@ Deno.serve(async (req: Request) => {
       await sendWhatsApp(phone, message)
     } catch (e) {
       const msg = (e as Error).message
-      const code = msg === 'zapi-not-configured' ? 'WhatsApp (Z-API) não configurado.' : msg
+      const code = msg === 'evolution-not-configured' ? 'WhatsApp (Evolution API) não configurado.' : msg
       return new Response(JSON.stringify({ error: code }), {
         status: 500, headers: { ...cors, 'Content-Type': 'application/json' },
       })
