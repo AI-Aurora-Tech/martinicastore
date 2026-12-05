@@ -1,7 +1,7 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { readOrders, readSales, updateOrderStatusLocal, updateSaleStatusLocal } from './localStore'
 
-export type OrderStatus = 'pending' | 'paid' | 'shipped' | 'delivered' | 'canceled'
+export type OrderStatus = 'pending' | 'paid' | 'shipped' | 'delivered' | 'canceled' | 'ready_pickup'
 
 export interface TxLine {
   productId?: string
@@ -67,6 +67,7 @@ export async function listTransactions(): Promise<TransactionsResult> {
         when: o.createdAt,
         who: o.customerName || 'Cliente',
         email: o.customerEmail,
+        phone: o.customerPhone,
         subtotal: o.subtotal,
         shipping: o.shipping,
         total: o.total,
@@ -129,6 +130,7 @@ export async function listTransactions(): Promise<TransactionsResult> {
       when: String(o.created_at),
       who: (o.customer_name as string) || (o.customer_email as string) || 'Cliente',
       email: (o.customer_email as string) ?? undefined,
+      phone: (o.customer_phone as string) ?? undefined,
       subtotal: Number(o.subtotal),
       shipping: Number(o.shipping),
       total: Number(o.total),

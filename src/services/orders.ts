@@ -45,6 +45,7 @@ export async function createOrder(input: OrderInput): Promise<OrderResult> {
       status: 'pending',
       customerName: input.customerName,
       customerEmail: input.customerEmail,
+      customerPhone: input.customerPhone,
       shippingService: input.shippingService,
       shippingDays: input.shippingDays,
       address: addrStr,
