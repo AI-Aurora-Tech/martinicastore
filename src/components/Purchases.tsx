@@ -547,6 +547,26 @@ export function Purchases({ operatorEmail }: Props) {
     setError(MOTIVO[reason ?? ''] ?? `Não consegui enviar o pedido: ${reason ?? 'motivo desconhecido'}.`)
   }
 
+  /**
+   * Envia ao fornecedor a CONFERÊNCIA do recebimento (o que chegou e o que
+   * ainda falta). Disponível depois que a compra foi recebida (parcial ou
+   * completa). Best-effort — pode reenviar quantas vezes precisar.
+   */
+  async function sendReceipt(h: PurchaseSummary) {
+    if (busyId) return
+    setError(null)
+    setSuccess(null)
+    setBusyId(h.id)
+    const { sent, reason } = await notifyPurchase(h.id, { receipt: true })
+    setBusyId(null)
+    const quem = h.supplier ? `"${h.supplier}"` : 'o fornecedor'
+    if (sent) {
+      setSuccess(`Conferência da compra nº ${String(h.number).padStart(6, '0')} enviada para ${quem} no WhatsApp.`)
+      return
+    }
+    setError(MOTIVO[reason ?? ''] ?? `Não consegui enviar a conferência: ${reason ?? 'motivo desconhecido'}.`)
+  }
+
   return (
     <div className="purch">
       <section className="purch__new admin__tablewrap" style={{ padding: '1.1rem 1.2rem' }}>
@@ -844,6 +864,16 @@ export function Purchases({ operatorEmail }: Props) {
                         >
                           📲 WhatsApp
                         </button>
+                        {(h.status === 'parcial' || h.status === 'entregue') && (
+                          <button
+                            className="btn btn--ghost"
+                            disabled={busyId === h.id}
+                            onClick={() => sendReceipt(h)}
+                            title="Enviar ao fornecedor o que foi recebido e o que ainda falta chegar"
+                          >
+                            📦 Enviar conferência
+                          </button>
+                        )}
                         {!h.paid && (
                           <button className="btn btn--ghost" disabled={busyId === h.id} onClick={() => pay(h)}>Marcar pago</button>
                         )}
