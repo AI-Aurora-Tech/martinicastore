@@ -78,17 +78,25 @@ function chargeCustomerMsg(sale: Record<string, unknown>, list: string): string 
   return `💰 *Martinica Store*\n${hi}Passando para lembrar do seu pagamento pendente (venda nº ${num}):\n${list}\n*Total em aberto:* ${BRL(Number(sale.total))}\nNosso PIX é lojamartinicaoficial@gmail.com, assim que fizer o pagamento nos envie o comprovante. Obrigado 🧡`
 }
 
-/** Cobrança CONSOLIDADA: lembra o cliente de várias compras no fiado em aberto. */
-function consolidatedChargeMsg(sales: Array<Record<string, unknown>>): string {
+/** Cobrança CONSOLIDADA: lembra o cliente de várias compras pendentes, com os
+ * produtos de cada venda. `itemsBySale` mapeia id da venda → linhas dos itens. */
+function consolidatedChargeMsg(
+  sales: Array<Record<string, unknown>>,
+  itemsBySale: Record<string, string>,
+): string {
   const first = sales[0]
   const firstName = first?.customer_name ? String(first.customer_name).trim().split(/\s+/)[0] : ''
   const hi = firstName ? `Olá ${firstName}! ` : ''
-  const lines = sales
-    .map((s) => `• Venda nº ${String(s.number ?? '').padStart(6, '0')} — ${BRL(Number(s.total))}`)
-    .join('\n')
+  const blocks = sales
+    .map((s) => {
+      const num = String(s.number ?? '').padStart(6, '0')
+      const items = itemsBySale[String(s.id)] ?? ''
+      return `*Venda nº ${num}* — ${BRL(Number(s.total))}${items ? `\n${items}` : ''}`
+    })
+    .join('\n\n')
   const total = sales.reduce((a, s) => a + Number(s.total), 0)
   const n = sales.length
-  return `💰 *Martinica Store*\n${hi}Você tem ${n} ${n > 1 ? 'compras' : 'compra'} pendente${n > 1 ? 's' : ''} de pagamento:\n${lines}\n*Total em aberto:* ${BRL(total)}\nNosso PIX é lojamartinicaoficial@gmail.com, assim que fizer o pagamento nos envie o comprovante. Obrigado 🧡`
+  return `💰 *Martinica Store*\n${hi}Você tem ${n} ${n > 1 ? 'compras' : 'compra'} pendente${n > 1 ? 's' : ''} de pagamento:\n\n${blocks}\n\n*Total em aberto:* ${BRL(total)}\nNosso PIX é lojamartinicaoficial@gmail.com, assim que fizer o pagamento nos envie o comprovante. Obrigado 🧡`
 }
 
 Deno.serve(async (req: Request) => {
@@ -121,8 +129,20 @@ Deno.serve(async (req: Request) => {
       if (!pend.length) return json({ sent: false, error: 'nao-fiado-pendente' })
       const phone = String(pend.find((s) => s.customer_phone)?.customer_phone ?? '')
       if (!phone) return json({ sent: false, error: 'sem-telefone' })
+      // Itens de cada venda, para listar os produtos na cobrança.
+      const { data: itemRows } = await supabase
+        .from('sale_items')
+        .select('sale_id, name, size, quantity')
+        .in('sale_id', pend.map((s) => s.id))
+      const itemsBySale: Record<string, string> = {}
+      for (const s of pend) {
+        itemsBySale[String(s.id)] = (itemRows ?? [])
+          .filter((i) => String(i.sale_id) === String(s.id))
+          .map((i) => `• ${i.quantity}x ${i.name}${i.size ? ` (${i.size})` : ''}`)
+          .join('\n')
+      }
       try {
-        await sendWhatsApp(phone, consolidatedChargeMsg(pend))
+        await sendWhatsApp(phone, consolidatedChargeMsg(pend, itemsBySale))
         return json({ sent: true, customerSent: true, count: pend.length })
       } catch (e) {
         const m = (e as Error).message
