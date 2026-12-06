@@ -167,11 +167,14 @@ export interface NotifyPurchaseResult {
  * registrada e nada é desfeito se o envio falhar. No modo demo (sem Supabase)
  * não há backend — devolve sent:false.
  */
-export async function notifyPurchase(purchaseId: string | null): Promise<NotifyPurchaseResult> {
+export async function notifyPurchase(
+  purchaseId: string | null,
+  opts?: { receipt?: boolean },
+): Promise<NotifyPurchaseResult> {
   if (!isSupabaseConfigured || !supabase || !purchaseId) return { sent: false, reason: 'demo' }
   try {
     const { data, error } = await supabase.functions.invoke('notify-purchase', {
-      body: { purchaseId },
+      body: { purchaseId, receipt: opts?.receipt ?? false },
     })
     if (error) {
       let detail = error.message

@@ -6,6 +6,8 @@
 //                                      Gera o PDF (pdf-lib) e manda como DOCUMENTO
 //                                      (sendMedia) com o texto do pedido na legenda;
 //                                      se o PDF/mídia falhar, cai para texto (sendText).
+//   { purchaseId, receipt: true }   -> envia a CONFERÊNCIA (recebido x faltando)
+//                                      do pedido ao fornecedor, como texto.
 //   { purchaseId, download: true }  -> NÃO envia nada; devolve o PDF em base64
 //                                      ({ ok, fileName, pdfBase64 }) para baixar.
 //
@@ -172,6 +174,40 @@ function purchaseText(
   )
 }
 
+/** Mensagem de conferência: o que chegou e o que ainda falta, por item. */
+function receiptText(
+  p: Record<string, unknown>,
+  items: Array<Record<string, unknown>>,
+  storeName: string,
+): string {
+  const num = String(p.number ?? '').padStart(6, '0')
+  const recv = (i: Record<string, unknown>) =>
+    Math.min(Number(i.received ?? 0), Number(i.quantity))
+  const falta = (i: Record<string, unknown>) =>
+    Math.max(0, Number(i.quantity) - Number(i.received ?? 0))
+  const nome = (i: Record<string, unknown>) => `${i.name}${i.size ? ` (${i.size})` : ''}`
+  const recebidos = items.filter((i) => recv(i) > 0).map((i) => `• ${recv(i)}x ${nome(i)}`)
+  const faltando = items.filter((i) => falta(i) > 0).map((i) => `• ${falta(i)}x ${nome(i)}`)
+
+  const partes = [
+    `📦 *Conferência do pedido nº ${num}*`,
+    storeName,
+    '',
+    recebidos.length ? `*Recebido:*\n${recebidos.join('\n')}` : '*Recebido:* nada ainda',
+  ]
+  if (faltando.length) {
+    partes.push(
+      '',
+      `*Faltando:*\n${faltando.join('\n')}`,
+      '',
+      'Pode verificar os itens que faltam e o prazo de entrega, por favor? Obrigado!',
+    )
+  } else {
+    partes.push('', '✅ Pedido recebido na íntegra. Obrigado!')
+  }
+  return partes.join('\n')
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
   const json = (b: unknown, status = 200) =>
@@ -191,7 +227,7 @@ Deno.serve(async (req: Request) => {
     const { data: adminRow } = await supabase.from('admins').select('id').eq('id', uid).maybeSingle()
     if (!adminRow) return json({ sent: false, error: 'forbidden' }, 403)
 
-    const { purchaseId, download } = await req.json()
+    const { purchaseId, download, receipt } = await req.json()
     if (!purchaseId) return json({ sent: false, error: 'purchaseId é obrigatório.' }, 400)
 
     const { data: purchase } = await supabase
@@ -203,7 +239,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: items } = await supabase
       .from('purchase_items')
-      .select('name, size, quantity, unit_cost')
+      .select('name, size, quantity, unit_cost, received')
       .eq('purchase_id', purchaseId)
     if (!items?.length) return json({ sent: false, error: 'compra sem itens' })
 
@@ -227,6 +263,12 @@ Deno.serve(async (req: Request) => {
     const destino = grupo || telefone
     const via = grupo ? 'grupo' : 'telefone'
     if (!destino) return json({ sent: false, error: 'sem-destino' })
+
+    // Modo CONFERÊNCIA: envia (como texto) o que foi recebido e o que falta.
+    if (receipt) {
+      await sendWhatsApp(destino, receiptText(purchase, items, 'Martinica Store'))
+      return json({ sent: true, via, formato: 'texto', kind: 'receipt', to: waDestination(destino), supplier: supplier?.name ?? null })
+    }
 
     const texto = purchaseText(purchase, items, 'Martinica Store')
     // Preferência: enviar o PDF do pedido como documento (legenda = texto do
