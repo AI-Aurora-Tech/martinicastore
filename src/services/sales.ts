@@ -120,3 +120,34 @@ export async function notifySale(saleId: string | null): Promise<void> {
     console.warn('[sales] aviso de venda por WhatsApp falhou:', err)
   }
 }
+
+/**
+ * Envia uma COBRANÇA do fiado ao cliente pelo WhatsApp (lembrete de pagamento),
+ * via Edge Function notify-sale (modo charge). Retorna o resultado para a tela.
+ */
+export async function chargeFiado(saleId: string | null): Promise<{ sent: boolean; error: string | null }> {
+  if (!isSupabaseConfigured || !supabase || !saleId) return { sent: false, error: 'demo' }
+  try {
+    const { data, error } = await supabase.functions.invoke('notify-sale', {
+      body: { saleId, charge: true },
+    })
+    if (error) {
+      let detail = error.message
+      const ctx = (error as { context?: unknown }).context
+      if (ctx && typeof (ctx as Response).json === 'function') {
+        try {
+          const body = await (ctx as Response).json()
+          if (body?.error) detail = body.error
+        } catch {
+          /* corpo não-JSON */
+        }
+      }
+      return { sent: false, error: detail }
+    }
+    const d = data as { sent?: boolean; error?: string } | null
+    return { sent: Boolean(d?.sent), error: d?.sent ? null : (d?.error ?? 'falha ao enviar') }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Falha ao enviar a cobrança.'
+    return { sent: false, error: message }
+  }
+}

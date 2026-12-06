@@ -7,6 +7,7 @@ import {
   type Transaction,
 } from '../services/management'
 import { notifyOrderStatus } from '../services/notify'
+import { chargeFiado } from '../services/sales'
 import { pdfKpis, pdfSection, pdfTable, printReport } from '../services/exportPdf'
 import { useCatalog } from '../context/CatalogContext'
 
@@ -144,6 +145,22 @@ export function Orders() {
     }
   }
 
+  /** Envia uma cobrança do fiado ao cliente pelo WhatsApp (lembrete). */
+  async function chargeFiadoWa(t: Transaction) {
+    setStatusMsg(null)
+    const { sent, error: err } = await chargeFiado(t.id)
+    if (sent) {
+      setStatusMsg(`💰 Cobrança enviada para "${t.who}" no WhatsApp.`)
+      return
+    }
+    const map: Record<string, string> = {
+      demo: 'Modo demo: sem backend para enviar o WhatsApp.',
+      'sem-telefone': 'Esta venda não tem telefone do cliente.',
+      'nao-fiado-pendente': 'A cobrança só vale para um fiado ainda pendente.',
+    }
+    setStatusMsg(`Não consegui enviar a cobrança: ${map[err ?? ''] ?? err ?? 'motivo desconhecido'}.`)
+  }
+
   if (loading) return <div className="reports__loading">Carregando pedidos…</div>
   if (error) {
     return (
@@ -260,6 +277,15 @@ export function Orders() {
                               >
                                 ✓ Marcar como recebido
                               </button>
+                              {t.phone && (
+                                <button
+                                  className="btn btn--ghost orders__charge"
+                                  onClick={() => chargeFiadoWa(t)}
+                                  title="Enviar um lembrete de pagamento ao cliente pelo WhatsApp"
+                                >
+                                  💰 Cobrar no WhatsApp
+                                </button>
+                              )}
                             </div>
                           ) : (
                             <p className="orders__meta">✓ Fiado recebido.</p>
