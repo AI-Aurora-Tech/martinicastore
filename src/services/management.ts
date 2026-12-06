@@ -1,5 +1,11 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
-import { readOrders, readSales, updateOrderStatusLocal, updateSaleStatusLocal } from './localStore'
+import {
+  readOrders,
+  readSales,
+  updateOrderStatusLocal,
+  updateSaleCustomerPhoneLocal,
+  updateSaleStatusLocal,
+} from './localStore'
 
 export type OrderStatus = 'pending' | 'paid' | 'shipped' | 'delivered' | 'canceled' | 'ready_pickup'
 
@@ -172,5 +178,23 @@ export async function updateOrderStatus(
   }
   const table = tx.kind === 'PDV' ? 'sales' : 'orders'
   const { error } = await supabase.from(table).update({ status }).eq('id', tx.id)
+  return { error: error?.message ?? null }
+}
+
+/** Atualiza o telefone/WhatsApp do cliente numa venda do PDV (ex.: para
+ * cobrar um fiado cujo telefone não foi informado na hora). */
+export async function updateSalePhone(
+  tx: Transaction,
+  phone: string,
+): Promise<{ error: string | null }> {
+  const clean = phone.trim()
+  if (!isSupabaseConfigured || !supabase) {
+    updateSaleCustomerPhoneLocal(tx.number, clean || undefined)
+    return { error: null }
+  }
+  const { error } = await supabase
+    .from('sales')
+    .update({ customer_phone: clean || null })
+    .eq('id', tx.id)
   return { error: error?.message ?? null }
 }

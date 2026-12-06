@@ -187,3 +187,11 @@ export function updateSaleStatusLocal(number: number, status: string): void {
     all.map((s) => (s.number === number ? { ...s, status: status as SaleRecord['status'] } : s)),
   )
 }
+
+export function updateSaleCustomerPhoneLocal(number: number, phone: string | undefined): void {
+  const all = readSales()
+  write(
+    SALES_KEY,
+    all.map((s) => (s.number === number ? { ...s, customerPhone: phone } : s)),
+  )
+}

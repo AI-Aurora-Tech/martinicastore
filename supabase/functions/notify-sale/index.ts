@@ -75,7 +75,20 @@ function chargeCustomerMsg(sale: Record<string, unknown>, list: string): string 
   const num = String(sale.number ?? '').padStart(6, '0')
   const firstName = sale.customer_name ? String(sale.customer_name).trim().split(/\s+/)[0] : ''
   const hi = firstName ? `Olá ${firstName}! ` : ''
-  return `💰 *Martinica Store*\n${hi}Passando para lembrar do seu *fiado* (venda nº ${num}):\n${list}\n*Total em aberto:* ${BRL(Number(sale.total))}\nQuando puder acertar, é só chamar. Obrigado! 🧡`
+  return `💰 *Martinica Store*\n${hi}Passando para lembrar do seu pagamento pendente (venda nº ${num}):\n${list}\n*Total em aberto:* ${BRL(Number(sale.total))}\nNosso PIX é lojamartinicaoficial@gmail.com, assim que fizer o pagamento nos envie o comprovante. Obrigado 🧡`
+}
+
+/** Cobrança CONSOLIDADA: lembra o cliente de várias compras no fiado em aberto. */
+function consolidatedChargeMsg(sales: Array<Record<string, unknown>>): string {
+  const first = sales[0]
+  const firstName = first?.customer_name ? String(first.customer_name).trim().split(/\s+/)[0] : ''
+  const hi = firstName ? `Olá ${firstName}! ` : ''
+  const lines = sales
+    .map((s) => `• Venda nº ${String(s.number ?? '').padStart(6, '0')} — ${BRL(Number(s.total))}`)
+    .join('\n')
+  const total = sales.reduce((a, s) => a + Number(s.total), 0)
+  const n = sales.length
+  return `💰 *Martinica Store*\n${hi}Você tem ${n} ${n > 1 ? 'compras' : 'compra'} pendente${n > 1 ? 's' : ''} de pagamento:\n${lines}\n*Total em aberto:* ${BRL(total)}\nNosso PIX é lojamartinicaoficial@gmail.com, assim que fizer o pagamento nos envie o comprovante. Obrigado 🧡`
 }
 
 Deno.serve(async (req: Request) => {
@@ -97,7 +110,26 @@ Deno.serve(async (req: Request) => {
     const { data: adminRow } = await supabase.from('admins').select('id').eq('id', uid).maybeSingle()
     if (!adminRow) return json({ sent: false, error: 'forbidden' }, 403)
 
-    const { saleId, charge } = await req.json()
+    const { saleId, saleIds, charge } = await req.json()
+
+    // Cobrança CONSOLIDADA: várias vendas fiadas de um mesmo cliente.
+    if (charge && Array.isArray(saleIds) && saleIds.length) {
+      const { data: sales } = await supabase.from('sales').select('*').in('id', saleIds)
+      const pend = (sales ?? [])
+        .filter((s) => String(s.payment_method) === 'fiado' && String(s.status) === 'pending')
+        .sort((a, b) => Number(a.number) - Number(b.number))
+      if (!pend.length) return json({ sent: false, error: 'nao-fiado-pendente' })
+      const phone = String(pend.find((s) => s.customer_phone)?.customer_phone ?? '')
+      if (!phone) return json({ sent: false, error: 'sem-telefone' })
+      try {
+        await sendWhatsApp(phone, consolidatedChargeMsg(pend))
+        return json({ sent: true, customerSent: true, count: pend.length })
+      } catch (e) {
+        const m = (e as Error).message
+        return json({ sent: false, error: m === 'evolution-not-configured' ? 'WhatsApp (Evolution API) não configurado.' : m })
+      }
+    }
+
     if (!saleId) return json({ sent: false, error: 'saleId é obrigatório.' }, 400)
 
     const { data: sale } = await supabase.from('sales').select('*').eq('id', saleId).single()

@@ -3,11 +3,12 @@ import { BRL } from '../data/products'
 import {
   listTransactions,
   updateOrderStatus,
+  updateSalePhone,
   type OrderStatus,
   type Transaction,
 } from '../services/management'
 import { notifyOrderStatus } from '../services/notify'
-import { chargeFiado } from '../services/sales'
+import { chargeFiado, chargeFiadoMany } from '../services/sales'
 import { pdfKpis, pdfSection, pdfTable, printReport } from '../services/exportPdf'
 import { useCatalog } from '../context/CatalogContext'
 
@@ -50,6 +51,8 @@ export function Orders() {
   const [nameQuery, setNameQuery] = useState('')
   const [open, setOpen] = useState<string | null>(null)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const [showFiados, setShowFiados] = useState(false)
+  const [selSales, setSelSales] = useState<Set<string>>(new Set())
 
   function load() {
     setLoading(true)
@@ -83,6 +86,45 @@ export function Orders() {
       fiado: txs.filter((t) => t.kind === 'PDV' && t.payment === 'fiado' && t.status === 'pending').length,
       pdv: txs.filter((t) => t.kind === 'PDV').length,
     }
+  }, [txs])
+
+  // Fiados do PDV ainda pendentes, agrupados por comprador (telefone ou nome).
+  // Respeita a busca por nome/telefone/nº: filtre por um cliente e veja só as
+  // pendências dele para selecionar e cobrar de uma vez.
+  const fiadoGroups = useMemo(() => {
+    const q = nameQuery.trim().toLowerCase()
+    const pend = txs.filter(
+      (t) =>
+        t.kind === 'PDV' &&
+        t.payment === 'fiado' &&
+        t.status === 'pending' &&
+        (q === '' ||
+          t.who.toLowerCase().includes(q) ||
+          (t.phone ?? '').toLowerCase().includes(q) ||
+          String(t.number).padStart(6, '0').includes(q)),
+    )
+    const map = new Map<string, { key: string; name: string; phone?: string; sales: Transaction[]; total: number }>()
+    for (const t of pend) {
+      const digits = (t.phone ?? '').replace(/\D/g, '')
+      const key = digits || `name:${t.who.trim().toLowerCase()}`
+      const g = map.get(key) ?? { key, name: t.who, phone: t.phone, sales: [], total: 0 }
+      if (!g.phone && t.phone) g.phone = t.phone
+      g.sales.push(t)
+      g.total += t.total
+      map.set(key, g)
+    }
+    return [...map.values()].sort((a, b) => b.total - a.total)
+  }, [txs, nameQuery])
+
+  // Por padrão, todas as vendas fiadas pendentes vêm marcadas para cobrança.
+  useEffect(() => {
+    setSelSales(
+      new Set(
+        txs
+          .filter((t) => t.kind === 'PDV' && t.payment === 'fiado' && t.status === 'pending')
+          .map((t) => t.id),
+      ),
+    )
   }, [txs])
 
   function exportPdf() {
@@ -143,6 +185,54 @@ export function Orders() {
         else if (nErr) setStatusMsg(`Status atualizado, mas o aviso por WhatsApp não foi enviado: ${nErr}`)
       })
     }
+  }
+
+  /** Adiciona/edita o telefone do cliente numa venda fiada (para poder cobrar). */
+  async function editPhone(t: Transaction) {
+    const input = window.prompt('Telefone / WhatsApp do cliente (com DDD):', t.phone ?? '')
+    if (input == null) return
+    const phone = input.trim()
+    const { error: err } = await updateSalePhone(t, phone)
+    if (err) {
+      setStatusMsg(`Não consegui salvar o telefone: ${err}`)
+      return
+    }
+    setTxs((prev) => prev.map((x) => (x.id === t.id ? { ...x, phone: phone || undefined } : x)))
+    setStatusMsg(phone ? 'Telefone salvo — agora você pode cobrar pelo WhatsApp.' : 'Telefone removido.')
+  }
+
+  function toggleSel(id: string) {
+    setSelSales((prev) => {
+      const n = new Set(prev)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+  }
+
+  /** Cobra, num único WhatsApp, as vendas fiadas selecionadas de um cliente. */
+  async function chargeGroup(g: { name: string; phone?: string; sales: Transaction[] }) {
+    const ids = g.sales.filter((s) => selSales.has(s.id)).map((s) => s.id)
+    if (ids.length === 0) {
+      setStatusMsg('Selecione ao menos uma venda para cobrar.')
+      return
+    }
+    if (!g.phone) {
+      setStatusMsg(`"${g.name}" está sem telefone. Abra uma venda dele e use "Adicionar telefone" para poder cobrar.`)
+      return
+    }
+    setStatusMsg(null)
+    const { sent, error: err, count } = await chargeFiadoMany(ids)
+    if (sent) {
+      setStatusMsg(`💰 Cobrança de ${count} ${count > 1 ? 'vendas' : 'venda'} enviada para "${g.name}" no WhatsApp.`)
+      return
+    }
+    const map: Record<string, string> = {
+      demo: 'Modo demo: sem backend para enviar o WhatsApp.',
+      'sem-telefone': 'Esta venda não tem telefone do cliente.',
+      'nao-fiado-pendente': 'Nenhum fiado pendente nas vendas selecionadas.',
+    }
+    setStatusMsg(`Não consegui enviar a cobrança: ${map[err ?? ''] ?? err ?? 'motivo desconhecido'}.`)
   }
 
   /** Envia uma cobrança do fiado ao cliente pelo WhatsApp (lembrete). */
@@ -208,6 +298,53 @@ export function Orders() {
         <button className="reports__refresh" onClick={exportPdf} disabled={filtered.length === 0} style={{ marginLeft: 'auto' }}>⤓ Exportar PDF</button>
         <button className="reports__refresh" onClick={load}>↻ Atualizar</button>
       </div>
+
+      {fiadoGroups.length > 0 && (() => {
+        const fiadosOpen = showFiados || nameQuery.trim() !== ''
+        return (
+        <section className="orders__fiados">
+          <button className="orders__fiados-toggle" onClick={() => setShowFiados((v) => !v)}>
+            {fiadosOpen ? '▾' : '▸'} 🤝 Fiados pendentes por cliente ({fiadoGroups.length})
+            {nameQuery.trim() !== '' && <span className="orders__fiados-hint"> · filtrando por "{nameQuery.trim()}"</span>}
+          </button>
+          {fiadosOpen && (
+            <div className="orders__fiados-list">
+              {fiadoGroups.map((g) => {
+                const selCount = g.sales.filter((s) => selSales.has(s.id)).length
+                return (
+                  <div key={g.key} className="orders__fiado-group">
+                    <div className="orders__fiado-group-head">
+                      <strong>{g.name}</strong>
+                      <span>{g.phone ? `📱 ${g.phone}` : '— sem telefone'}</span>
+                      <strong>{BRL.format(g.total)}</strong>
+                    </div>
+                    <ul className="orders__fiado-group-sales">
+                      {g.sales.map((s) => (
+                        <li key={s.id}>
+                          <label>
+                            <input type="checkbox" checked={selSales.has(s.id)} onChange={() => toggleSel(s.id)} />
+                            Venda nº {String(s.number).padStart(6, '0')} · {when(s.when)}
+                          </label>
+                          <span>{BRL.format(s.total)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <button
+                      className="btn btn--primary"
+                      disabled={!g.phone || selCount === 0}
+                      onClick={() => chargeGroup(g)}
+                      title={g.phone ? 'Enviar uma cobrança com as vendas selecionadas' : 'Cliente sem telefone — adicione em uma venda'}
+                    >
+                      💰 Cobrar {selCount > 0 ? `${selCount} ` : ''}no WhatsApp
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+        )
+      })()}
 
       {filtered.length === 0 ? (
         <div className="reports__empty"><span>🧾</span><p>Nenhum pedido/venda por aqui ainda.</p></div>
@@ -277,13 +414,30 @@ export function Orders() {
                               >
                                 ✓ Marcar como recebido
                               </button>
-                              {t.phone && (
+                              {t.phone ? (
+                                <>
+                                  <button
+                                    className="btn btn--ghost orders__charge"
+                                    onClick={() => chargeFiadoWa(t)}
+                                    title="Enviar um lembrete de pagamento ao cliente pelo WhatsApp"
+                                  >
+                                    💰 Cobrar no WhatsApp
+                                  </button>
+                                  <button
+                                    className="btn btn--ghost orders__phone-edit"
+                                    onClick={() => editPhone(t)}
+                                    title="Alterar o telefone do cliente"
+                                  >
+                                    ✎ telefone
+                                  </button>
+                                </>
+                              ) : (
                                 <button
-                                  className="btn btn--ghost orders__charge"
-                                  onClick={() => chargeFiadoWa(t)}
-                                  title="Enviar um lembrete de pagamento ao cliente pelo WhatsApp"
+                                  className="btn btn--ghost orders__phone-add"
+                                  onClick={() => editPhone(t)}
+                                  title="Informar o telefone do cliente para poder cobrar pelo WhatsApp"
                                 >
-                                  💰 Cobrar no WhatsApp
+                                  📱 Adicionar telefone p/ cobrar
                                 </button>
                               )}
                             </div>
