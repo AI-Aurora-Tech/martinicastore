@@ -8,7 +8,7 @@ import {
   type Transaction,
 } from '../services/management'
 import { notifyOrderStatus } from '../services/notify'
-import { chargeFiado } from '../services/sales'
+import { chargeFiado, chargeFiadoMany } from '../services/sales'
 import { pdfKpis, pdfSection, pdfTable, printReport } from '../services/exportPdf'
 import { useCatalog } from '../context/CatalogContext'
 
@@ -51,6 +51,8 @@ export function Orders() {
   const [nameQuery, setNameQuery] = useState('')
   const [open, setOpen] = useState<string | null>(null)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const [showFiados, setShowFiados] = useState(false)
+  const [selSales, setSelSales] = useState<Set<string>>(new Set())
 
   function load() {
     setLoading(true)
@@ -84,6 +86,33 @@ export function Orders() {
       fiado: txs.filter((t) => t.kind === 'PDV' && t.payment === 'fiado' && t.status === 'pending').length,
       pdv: txs.filter((t) => t.kind === 'PDV').length,
     }
+  }, [txs])
+
+  // Fiados do PDV ainda pendentes, agrupados por comprador (telefone ou nome).
+  const fiadoGroups = useMemo(() => {
+    const pend = txs.filter((t) => t.kind === 'PDV' && t.payment === 'fiado' && t.status === 'pending')
+    const map = new Map<string, { key: string; name: string; phone?: string; sales: Transaction[]; total: number }>()
+    for (const t of pend) {
+      const digits = (t.phone ?? '').replace(/\D/g, '')
+      const key = digits || `name:${t.who.trim().toLowerCase()}`
+      const g = map.get(key) ?? { key, name: t.who, phone: t.phone, sales: [], total: 0 }
+      if (!g.phone && t.phone) g.phone = t.phone
+      g.sales.push(t)
+      g.total += t.total
+      map.set(key, g)
+    }
+    return [...map.values()].sort((a, b) => b.total - a.total)
+  }, [txs])
+
+  // Por padrão, todas as vendas fiadas pendentes vêm marcadas para cobrança.
+  useEffect(() => {
+    setSelSales(
+      new Set(
+        txs
+          .filter((t) => t.kind === 'PDV' && t.payment === 'fiado' && t.status === 'pending')
+          .map((t) => t.id),
+      ),
+    )
   }, [txs])
 
   function exportPdf() {
@@ -160,6 +189,40 @@ export function Orders() {
     setStatusMsg(phone ? 'Telefone salvo — agora você pode cobrar pelo WhatsApp.' : 'Telefone removido.')
   }
 
+  function toggleSel(id: string) {
+    setSelSales((prev) => {
+      const n = new Set(prev)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+  }
+
+  /** Cobra, num único WhatsApp, as vendas fiadas selecionadas de um cliente. */
+  async function chargeGroup(g: { name: string; phone?: string; sales: Transaction[] }) {
+    const ids = g.sales.filter((s) => selSales.has(s.id)).map((s) => s.id)
+    if (ids.length === 0) {
+      setStatusMsg('Selecione ao menos uma venda para cobrar.')
+      return
+    }
+    if (!g.phone) {
+      setStatusMsg(`"${g.name}" está sem telefone. Abra uma venda dele e use "Adicionar telefone" para poder cobrar.`)
+      return
+    }
+    setStatusMsg(null)
+    const { sent, error: err, count } = await chargeFiadoMany(ids)
+    if (sent) {
+      setStatusMsg(`💰 Cobrança de ${count} ${count > 1 ? 'vendas' : 'venda'} enviada para "${g.name}" no WhatsApp.`)
+      return
+    }
+    const map: Record<string, string> = {
+      demo: 'Modo demo: sem backend para enviar o WhatsApp.',
+      'sem-telefone': 'Esta venda não tem telefone do cliente.',
+      'nao-fiado-pendente': 'Nenhum fiado pendente nas vendas selecionadas.',
+    }
+    setStatusMsg(`Não consegui enviar a cobrança: ${map[err ?? ''] ?? err ?? 'motivo desconhecido'}.`)
+  }
+
   /** Envia uma cobrança do fiado ao cliente pelo WhatsApp (lembrete). */
   async function chargeFiadoWa(t: Transaction) {
     setStatusMsg(null)
@@ -223,6 +286,49 @@ export function Orders() {
         <button className="reports__refresh" onClick={exportPdf} disabled={filtered.length === 0} style={{ marginLeft: 'auto' }}>⤓ Exportar PDF</button>
         <button className="reports__refresh" onClick={load}>↻ Atualizar</button>
       </div>
+
+      {fiadoGroups.length > 0 && (
+        <section className="orders__fiados">
+          <button className="orders__fiados-toggle" onClick={() => setShowFiados((v) => !v)}>
+            {showFiados ? '▾' : '▸'} 🤝 Fiados pendentes por cliente ({fiadoGroups.length})
+          </button>
+          {showFiados && (
+            <div className="orders__fiados-list">
+              {fiadoGroups.map((g) => {
+                const selCount = g.sales.filter((s) => selSales.has(s.id)).length
+                return (
+                  <div key={g.key} className="orders__fiado-group">
+                    <div className="orders__fiado-group-head">
+                      <strong>{g.name}</strong>
+                      <span>{g.phone ? `📱 ${g.phone}` : '— sem telefone'}</span>
+                      <strong>{BRL.format(g.total)}</strong>
+                    </div>
+                    <ul className="orders__fiado-group-sales">
+                      {g.sales.map((s) => (
+                        <li key={s.id}>
+                          <label>
+                            <input type="checkbox" checked={selSales.has(s.id)} onChange={() => toggleSel(s.id)} />
+                            Venda nº {String(s.number).padStart(6, '0')} · {when(s.when)}
+                          </label>
+                          <span>{BRL.format(s.total)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <button
+                      className="btn btn--primary"
+                      disabled={!g.phone || selCount === 0}
+                      onClick={() => chargeGroup(g)}
+                      title={g.phone ? 'Enviar uma cobrança com as vendas selecionadas' : 'Cliente sem telefone — adicione em uma venda'}
+                    >
+                      💰 Cobrar {selCount > 0 ? `${selCount} ` : ''}no WhatsApp
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {filtered.length === 0 ? (
         <div className="reports__empty"><span>🧾</span><p>Nenhum pedido/venda por aqui ainda.</p></div>

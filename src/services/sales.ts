@@ -151,3 +151,42 @@ export async function chargeFiado(saleId: string | null): Promise<{ sent: boolea
     return { sent: false, error: message }
   }
 }
+
+/**
+ * Cobrança consolidada: envia ao cliente um único WhatsApp com várias vendas
+ * fiadas pendentes. Retorna { sent, error, count }.
+ */
+export async function chargeFiadoMany(
+  saleIds: string[],
+): Promise<{ sent: boolean; error: string | null; count: number }> {
+  if (!isSupabaseConfigured || !supabase || saleIds.length === 0) {
+    return { sent: false, error: 'demo', count: 0 }
+  }
+  try {
+    const { data, error } = await supabase.functions.invoke('notify-sale', {
+      body: { saleIds, charge: true },
+    })
+    if (error) {
+      let detail = error.message
+      const ctx = (error as { context?: unknown }).context
+      if (ctx && typeof (ctx as Response).json === 'function') {
+        try {
+          const body = await (ctx as Response).json()
+          if (body?.error) detail = body.error
+        } catch {
+          /* corpo não-JSON */
+        }
+      }
+      return { sent: false, error: detail, count: 0 }
+    }
+    const d = data as { sent?: boolean; error?: string; count?: number } | null
+    return {
+      sent: Boolean(d?.sent),
+      error: d?.sent ? null : (d?.error ?? 'falha ao enviar'),
+      count: Number(d?.count ?? 0),
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Falha ao enviar a cobrança.'
+    return { sent: false, error: message, count: 0 }
+  }
+}
