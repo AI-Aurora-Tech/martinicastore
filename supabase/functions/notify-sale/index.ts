@@ -70,6 +70,14 @@ function fiadoCustomerMsg(sale: Record<string, unknown>, list: string): string {
   return `🧾 *Martinica Store*\n${hi}Registramos a sua compra no *fiado*:\nVenda nº ${num}\n${list}\n*Total:* ${BRL(Number(sale.total))}\nFicou *pendente de pagamento*. Quando puder acertar, é só combinar com a gente. Obrigado! 🧡`
 }
 
+/** Mensagem de COBRANÇA do fiado (lembrete de pagamento), enviada ao cliente. */
+function chargeCustomerMsg(sale: Record<string, unknown>, list: string): string {
+  const num = String(sale.number ?? '').padStart(6, '0')
+  const firstName = sale.customer_name ? String(sale.customer_name).trim().split(/\s+/)[0] : ''
+  const hi = firstName ? `Olá ${firstName}! ` : ''
+  return `💰 *Martinica Store*\n${hi}Passando para lembrar do seu *fiado* (venda nº ${num}):\n${list}\n*Total em aberto:* ${BRL(Number(sale.total))}\nQuando puder acertar, é só chamar. Obrigado! 🧡`
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
   const json = (b: unknown, status = 200) =>
@@ -89,7 +97,7 @@ Deno.serve(async (req: Request) => {
     const { data: adminRow } = await supabase.from('admins').select('id').eq('id', uid).maybeSingle()
     if (!adminRow) return json({ sent: false, error: 'forbidden' }, 403)
 
-    const { saleId } = await req.json()
+    const { saleId, charge } = await req.json()
     if (!saleId) return json({ sent: false, error: 'saleId é obrigatório.' }, 400)
 
     const { data: sale } = await supabase.from('sales').select('*').eq('id', saleId).single()
@@ -98,6 +106,21 @@ Deno.serve(async (req: Request) => {
     const list = (itemRows ?? [])
       .map((i) => `• ${i.quantity}x ${i.name}${i.size ? ` (${i.size})` : ''}`)
       .join('\n')
+
+    // Modo COBRANÇA: só envia o lembrete de pagamento ao cliente (fiado pendente).
+    if (charge) {
+      if (String(sale.payment_method) !== 'fiado' || String(sale.status) !== 'pending') {
+        return json({ sent: false, error: 'nao-fiado-pendente' })
+      }
+      if (!sale.customer_phone) return json({ sent: false, error: 'sem-telefone' })
+      try {
+        await sendWhatsApp(String(sale.customer_phone), chargeCustomerMsg(sale, list))
+        return json({ sent: true, customerSent: true })
+      } catch (e) {
+        const m = (e as Error).message
+        return json({ sent: false, error: m === 'evolution-not-configured' ? 'WhatsApp (Evolution API) não configurado.' : m })
+      }
+    }
 
     let storeSent = false
     let customerSent = false
