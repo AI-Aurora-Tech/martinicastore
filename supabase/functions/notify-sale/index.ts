@@ -67,7 +67,7 @@ function fiadoCustomerMsg(sale: Record<string, unknown>, list: string): string {
   const num = String(sale.number ?? '').padStart(6, '0')
   const firstName = sale.customer_name ? String(sale.customer_name).trim().split(/\s+/)[0] : ''
   const hi = firstName ? `Olá ${firstName}! ` : ''
-  return `🧾 *Martinica Store*\n${hi}Registramos a sua compra no *fiado*:\nVenda nº ${num}\n${list}\n*Total:* ${BRL(Number(sale.total))}\nFicou *pendente de pagamento*. Quando puder acertar, é só combinar com a gente. Obrigado! 🧡`
+  return `🧾 *Martinica Store*\n${hi}Registramos a sua compra:\nVenda nº ${num}\n${list}\n*Total:* ${BRL(Number(sale.total))}\nNosso PIX é lojamartinicaoficial@gmail.com, assim que fizer o pagamento nos envie o comprovante. Obrigado 🧡`
 }
 
 /** Mensagem de COBRANÇA do fiado (lembrete de pagamento), enviada ao cliente. */
