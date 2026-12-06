@@ -89,8 +89,20 @@ export function Orders() {
   }, [txs])
 
   // Fiados do PDV ainda pendentes, agrupados por comprador (telefone ou nome).
+  // Respeita a busca por nome/telefone/nº: filtre por um cliente e veja só as
+  // pendências dele para selecionar e cobrar de uma vez.
   const fiadoGroups = useMemo(() => {
-    const pend = txs.filter((t) => t.kind === 'PDV' && t.payment === 'fiado' && t.status === 'pending')
+    const q = nameQuery.trim().toLowerCase()
+    const pend = txs.filter(
+      (t) =>
+        t.kind === 'PDV' &&
+        t.payment === 'fiado' &&
+        t.status === 'pending' &&
+        (q === '' ||
+          t.who.toLowerCase().includes(q) ||
+          (t.phone ?? '').toLowerCase().includes(q) ||
+          String(t.number).padStart(6, '0').includes(q)),
+    )
     const map = new Map<string, { key: string; name: string; phone?: string; sales: Transaction[]; total: number }>()
     for (const t of pend) {
       const digits = (t.phone ?? '').replace(/\D/g, '')
@@ -102,7 +114,7 @@ export function Orders() {
       map.set(key, g)
     }
     return [...map.values()].sort((a, b) => b.total - a.total)
-  }, [txs])
+  }, [txs, nameQuery])
 
   // Por padrão, todas as vendas fiadas pendentes vêm marcadas para cobrança.
   useEffect(() => {
@@ -287,12 +299,15 @@ export function Orders() {
         <button className="reports__refresh" onClick={load}>↻ Atualizar</button>
       </div>
 
-      {fiadoGroups.length > 0 && (
+      {fiadoGroups.length > 0 && (() => {
+        const fiadosOpen = showFiados || nameQuery.trim() !== ''
+        return (
         <section className="orders__fiados">
           <button className="orders__fiados-toggle" onClick={() => setShowFiados((v) => !v)}>
-            {showFiados ? '▾' : '▸'} 🤝 Fiados pendentes por cliente ({fiadoGroups.length})
+            {fiadosOpen ? '▾' : '▸'} 🤝 Fiados pendentes por cliente ({fiadoGroups.length})
+            {nameQuery.trim() !== '' && <span className="orders__fiados-hint"> · filtrando por "{nameQuery.trim()}"</span>}
           </button>
-          {showFiados && (
+          {fiadosOpen && (
             <div className="orders__fiados-list">
               {fiadoGroups.map((g) => {
                 const selCount = g.sales.filter((s) => selSales.has(s.id)).length
@@ -328,7 +343,8 @@ export function Orders() {
             </div>
           )}
         </section>
-      )}
+        )
+      })()}
 
       {filtered.length === 0 ? (
         <div className="reports__empty"><span>🧾</span><p>Nenhum pedido/venda por aqui ainda.</p></div>
