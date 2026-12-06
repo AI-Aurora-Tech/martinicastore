@@ -1,9 +1,11 @@
 // Supabase Edge Function: notify-sale
-// Avisa a LOJA (STORE_WHATSAPP) por WhatsApp (Z-API) a cada venda registrada no
-// PDV. Lê a venda no banco com service role; o PDV só informa o saleId.
+// Avisa por WhatsApp (Evolution API) a cada venda registrada no PDV:
+//   - a LOJA (STORE_WHATSAPP), se configurada;
+//   - o CLIENTE, quando a venda é FIADO (pendente) e tem telefone.
+// Lê a venda no banco com service role; o PDV só informa o saleId.
 //
 // Deploy:  supabase functions deploy notify-sale
-// Segredos: ZAPI_INSTANCE_ID, ZAPI_INSTANCE_TOKEN, ZAPI_CLIENT_TOKEN, STORE_WHATSAPP
+// Segredos: EVOLUTION_API_URL, EVOLUTION_API_KEY, EVOLUTION_INSTANCE, STORE_WHATSAPP
 // (SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY já existem no ambiente da função.)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
@@ -18,23 +20,54 @@ const BRL = (n: number) =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(n) || 0)
 const onlyDigits = (s: string) => (s || '').replace(/\D/g, '')
 
+/** Normaliza o telefone para o WhatsApp: garante o DDI 55 em números BR
+ * (DDD + número, 10 ou 11 dígitos). Mantém JIDs e números já internacionais. */
+function waNumber(phone: string): string {
+  const raw = (phone || '').trim()
+  if (/@(g\.us|s\.whatsapp\.net)$/i.test(raw)) return raw
+  const d = onlyDigits(raw)
+  if (!d) return ''
+  if (raw.startsWith('+')) return d
+  if (d.length === 10 || d.length === 11) return `55${d}`
+  return d
+}
+
 const PAY_LABEL: Record<string, string> = {
   dinheiro: 'Dinheiro', pix: 'Pix', credito: 'Crédito', debito: 'Débito', fiado: 'Fiado', cartao: 'Cartão',
 }
 
 async function sendWhatsApp(phone: string, message: string) {
-  const inst = Deno.env.get('ZAPI_INSTANCE_ID')
-  const token = Deno.env.get('ZAPI_INSTANCE_TOKEN')
-  const clientToken = Deno.env.get('ZAPI_CLIENT_TOKEN')
-  const to = onlyDigits(phone)
-  if (!inst || !token || !to) throw new Error('zapi-not-configured')
-  const url = `https://api.z-api.io/instances/${inst}/token/${token}/send-text`
-  const res = await fetch(url, {
+  const base = (Deno.env.get('EVOLUTION_API_URL') || '').replace(/\/+$/, '')
+  const apikey = Deno.env.get('EVOLUTION_API_KEY')
+  const instance = Deno.env.get('EVOLUTION_INSTANCE')
+  const to = waNumber(phone)
+  if (!base || !apikey || !instance || !to) throw new Error('evolution-not-configured')
+  const res = await fetch(`${base}/message/sendText/${instance}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(clientToken ? { 'Client-Token': clientToken } : {}) },
-    body: JSON.stringify({ phone: to, message }),
+    headers: { 'Content-Type': 'application/json', apikey },
+    body: JSON.stringify({ number: to, text: message }),
   })
-  if (!res.ok) throw new Error(`Z-API ${res.status}: ${await res.text()}`)
+  if (!res.ok) throw new Error(`Evolution ${res.status}: ${await res.text()}`)
+}
+
+/** Mensagem para a LOJA sobre a venda do PDV. */
+function storeMsg(sale: Record<string, unknown>, list: string): string {
+  const num = String(sale.number ?? '').padStart(6, '0')
+  const pay = PAY_LABEL[String(sale.payment_method)] ?? String(sale.payment_method)
+  const pending = String(sale.status) === 'pending'
+  const head = pending ? '🧾 *Venda FIADO (pendente)*' : '🧾 *Nova venda no PDV*'
+  const buyer = sale.customer_name
+    ? `\nComprador: ${sale.customer_name}${sale.customer_phone ? ` (${sale.customer_phone})` : ''}`
+    : ''
+  return `${head}\nVenda nº ${num}\nOperador: ${sale.operator_email ?? '—'}\n${list}\n*Total:* ${BRL(Number(sale.total))}\nPagamento: ${pay}${pending ? ' — *PENDENTE DE RECEBIMENTO*' : ''}${buyer}`
+}
+
+/** Mensagem para o CLIENTE sobre a compra no fiado. */
+function fiadoCustomerMsg(sale: Record<string, unknown>, list: string): string {
+  const num = String(sale.number ?? '').padStart(6, '0')
+  const firstName = sale.customer_name ? String(sale.customer_name).trim().split(/\s+/)[0] : ''
+  const hi = firstName ? `Olá ${firstName}! ` : ''
+  return `🧾 *Martinica Store*\n${hi}Registramos a sua compra no *fiado*:\nVenda nº ${num}\n${list}\n*Total:* ${BRL(Number(sale.total))}\nFicou *pendente de pagamento*. Quando puder acertar, é só combinar com a gente. Obrigado! 🧡`
 }
 
 Deno.serve(async (req: Request) => {
@@ -43,9 +76,6 @@ Deno.serve(async (req: Request) => {
     new Response(JSON.stringify(b), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
 
   try {
-    const store = Deno.env.get('STORE_WHATSAPP')
-    if (!store) return json({ sent: false, error: 'store-whatsapp-not-configured' })
-
     const supabase = createClient(
       Deno.env.get('SUPABASE_URL')!,
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
@@ -65,19 +95,38 @@ Deno.serve(async (req: Request) => {
     const { data: sale } = await supabase.from('sales').select('*').eq('id', saleId).single()
     if (!sale) return json({ sent: false, error: 'venda não encontrada' })
     const { data: itemRows } = await supabase.from('sale_items').select('*').eq('sale_id', saleId)
-
-    const num = String(sale.number ?? '').padStart(6, '0')
     const list = (itemRows ?? [])
       .map((i) => `• ${i.quantity}x ${i.name}${i.size ? ` (${i.size})` : ''}`)
       .join('\n')
-    const pay = PAY_LABEL[String(sale.payment_method)] ?? String(sale.payment_method)
-    const pending = String(sale.status) === 'pending'
-    const head = pending ? '🧾 *Venda FIADO (pendente)*' : '🧾 *Nova venda no PDV*'
-    const buyer = sale.customer_name ? `\nComprador: ${sale.customer_name}${sale.customer_phone ? ` (${sale.customer_phone})` : ''}` : ''
-    const msg = `${head}\nVenda nº ${num}\nOperador: ${sale.operator_email ?? '—'}\n${list}\n*Total:* ${BRL(Number(sale.total))}\nPagamento: ${pay}${pending ? ' — *PENDENTE DE RECEBIMENTO*' : ''}${buyer}`
 
-    await sendWhatsApp(store, msg)
-    return json({ sent: true })
+    let storeSent = false
+    let customerSent = false
+    let lastError: string | null = null
+
+    // 1) Aviso para a LOJA (se o número estiver configurado).
+    const store = Deno.env.get('STORE_WHATSAPP')
+    if (store) {
+      try {
+        await sendWhatsApp(store, storeMsg(sale, list))
+        storeSent = true
+      } catch (e) {
+        const m = (e as Error).message
+        if (m !== 'evolution-not-configured') lastError = m
+      }
+    }
+
+    // 2) Aviso para o CLIENTE quando a venda é FIADO (pendente) e tem telefone.
+    const isFiado = String(sale.payment_method) === 'fiado' && String(sale.status) === 'pending'
+    if (isFiado && sale.customer_phone) {
+      try {
+        await sendWhatsApp(String(sale.customer_phone), fiadoCustomerMsg(sale, list))
+        customerSent = true
+      } catch (e) {
+        lastError = (e as Error).message
+      }
+    }
+
+    return json({ sent: storeSent || customerSent, storeSent, customerSent, error: lastError })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     console.error('[notify-sale]', message)
