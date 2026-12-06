@@ -75,7 +75,7 @@ function chargeCustomerMsg(sale: Record<string, unknown>, list: string): string 
   const num = String(sale.number ?? '').padStart(6, '0')
   const firstName = sale.customer_name ? String(sale.customer_name).trim().split(/\s+/)[0] : ''
   const hi = firstName ? `Olá ${firstName}! ` : ''
-  return `💰 *Martinica Store*\n${hi}Passando para lembrar do seu *fiado* (venda nº ${num}):\n${list}\n*Total em aberto:* ${BRL(Number(sale.total))}\nQuando puder acertar, é só chamar. Obrigado! 🧡`
+  return `💰 *Martinica Store*\n${hi}Passando para lembrar do seu pagamento pendente (venda nº ${num}):\n${list}\n*Total em aberto:* ${BRL(Number(sale.total))}\nNosso PIX é lojamartinicaoficial@gmail.com, assim que fizer o pagamento nos envie o comprovante. Obrigado 🧡`
 }
 
 /** Cobrança CONSOLIDADA: lembra o cliente de várias compras no fiado em aberto. */
@@ -88,7 +88,7 @@ function consolidatedChargeMsg(sales: Array<Record<string, unknown>>): string {
     .join('\n')
   const total = sales.reduce((a, s) => a + Number(s.total), 0)
   const n = sales.length
-  return `💰 *Martinica Store*\n${hi}Você tem ${n} ${n > 1 ? 'compras' : 'compra'} no *fiado* em aberto:\n${lines}\n*Total em aberto:* ${BRL(total)}\nQuando puder acertar, é só chamar. Obrigado! 🧡`
+  return `💰 *Martinica Store*\n${hi}Você tem ${n} ${n > 1 ? 'compras' : 'compra'} pendente${n > 1 ? 's' : ''} de pagamento:\n${lines}\n*Total em aberto:* ${BRL(total)}\nNosso PIX é lojamartinicaoficial@gmail.com, assim que fizer o pagamento nos envie o comprovante. Obrigado 🧡`
 }
 
 Deno.serve(async (req: Request) => {
