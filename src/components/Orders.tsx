@@ -3,6 +3,7 @@ import { BRL } from '../data/products'
 import {
   listTransactions,
   updateOrderStatus,
+  updateSalePhone,
   type OrderStatus,
   type Transaction,
 } from '../services/management'
@@ -145,6 +146,20 @@ export function Orders() {
     }
   }
 
+  /** Adiciona/edita o telefone do cliente numa venda fiada (para poder cobrar). */
+  async function editPhone(t: Transaction) {
+    const input = window.prompt('Telefone / WhatsApp do cliente (com DDD):', t.phone ?? '')
+    if (input == null) return
+    const phone = input.trim()
+    const { error: err } = await updateSalePhone(t, phone)
+    if (err) {
+      setStatusMsg(`Não consegui salvar o telefone: ${err}`)
+      return
+    }
+    setTxs((prev) => prev.map((x) => (x.id === t.id ? { ...x, phone: phone || undefined } : x)))
+    setStatusMsg(phone ? 'Telefone salvo — agora você pode cobrar pelo WhatsApp.' : 'Telefone removido.')
+  }
+
   /** Envia uma cobrança do fiado ao cliente pelo WhatsApp (lembrete). */
   async function chargeFiadoWa(t: Transaction) {
     setStatusMsg(null)
@@ -277,13 +292,30 @@ export function Orders() {
                               >
                                 ✓ Marcar como recebido
                               </button>
-                              {t.phone && (
+                              {t.phone ? (
+                                <>
+                                  <button
+                                    className="btn btn--ghost orders__charge"
+                                    onClick={() => chargeFiadoWa(t)}
+                                    title="Enviar um lembrete de pagamento ao cliente pelo WhatsApp"
+                                  >
+                                    💰 Cobrar no WhatsApp
+                                  </button>
+                                  <button
+                                    className="btn btn--ghost orders__phone-edit"
+                                    onClick={() => editPhone(t)}
+                                    title="Alterar o telefone do cliente"
+                                  >
+                                    ✎ telefone
+                                  </button>
+                                </>
+                              ) : (
                                 <button
-                                  className="btn btn--ghost orders__charge"
-                                  onClick={() => chargeFiadoWa(t)}
-                                  title="Enviar um lembrete de pagamento ao cliente pelo WhatsApp"
+                                  className="btn btn--ghost orders__phone-add"
+                                  onClick={() => editPhone(t)}
+                                  title="Informar o telefone do cliente para poder cobrar pelo WhatsApp"
                                 >
-                                  💰 Cobrar no WhatsApp
+                                  📱 Adicionar telefone p/ cobrar
                                 </button>
                               )}
                             </div>
